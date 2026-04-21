@@ -1,0 +1,77 @@
+/*
+ * App-local tokens.
+ *
+ * Everything here is a thin alias over Spectrum tokens so our composites
+ * (layout.css, styles/blocks/*.css) keep their existing var(--*) references
+ * while picking up real Spectrum values. If you need a token that Spectrum
+ * doesn't expose, add a raw value here and comment why.
+ */
+
+:root {
+  /* Colours ------------------------------------------------------------- */
+  --color-bg:             var(--spectrum-gray-100);
+  --color-surface:        var(--spectrum-gray-50);
+  --color-surface-alt:    var(--spectrum-gray-75);
+  --color-surface-hover:  var(--spectrum-gray-200);
+  --color-border:         var(--spectrum-gray-200);
+  --color-border-strong:  var(--spectrum-gray-300);
+  --color-text:           var(--spectrum-gray-900);
+  --color-text-muted:     var(--spectrum-gray-700);
+  --color-text-inverse:   var(--spectrum-white);
+
+  --color-primary:        var(--spectrum-accent-color-900);
+  --color-primary-hover:  var(--spectrum-accent-color-1000);
+  --color-primary-active: var(--spectrum-accent-color-1100);
+
+  --color-success:        var(--spectrum-positive-color-900);
+  --color-warning:        var(--spectrum-notice-color-900);
+  --color-error:          var(--spectrum-negative-color-900);
+  --color-info:           var(--spectrum-informative-color-900);
+  --color-focus:          var(--spectrum-focus-indicator-color);
+
+  --color-selected-bg:     var(--spectrum-accent-color-200);
+  --color-selected-border: var(--spectrum-accent-color-900);
+
+  /* Spacing ------------------------------------------------------------- */
+  --space-xxs: var(--spectrum-spacing-50);
+  --space-xs:  var(--spectrum-spacing-75);
+  --space-sm:  var(--spectrum-spacing-100);
+  --space-md:  var(--spectrum-spacing-200);
+  --space-lg:  var(--spectrum-spacing-300);
+  --space-xl:  var(--spectrum-spacing-400);
+  --space-xxl: var(--spectrum-spacing-500);
+  --space-xxxl: var(--spectrum-spacing-600);
+
+  /* Typography --------------------------------------------------------- */
+  --font-family:      var(--spectrum-sans-font-family-stack);
+  --font-family-mono: var(--spectrum-code-font-family-stack);
+  --font-size-xs:  var(--spectrum-font-size-50);
+  --font-size-sm:  var(--spectrum-font-size-75);
+  --font-size-md:  var(--spectrum-font-size-100);
+  --font-size-lg:  var(--spectrum-font-size-200);
+  --font-size-xl:  var(--spectrum-font-size-300);
+  --font-size-xxl: var(--spectrum-font-size-500);
+  --font-weight-regular: var(--spectrum-regular-font-weight);
+  --font-weight-medium:  var(--spectrum-medium-font-weight);
+  --font-weight-bold:    var(--spectrum-bold-font-weight);
+  --line-height: var(--spectrum-line-height-100);
+
+  /* Borders, shadows, transitions -------------------------------------- */
+  --radius-sm: var(--spectrum-corner-radius-75);
+  --radius-md: var(--spectrum-corner-radius-100);
+  --radius-lg: var(--spectrum-corner-radius-200);
+  --radius-xl: var(--spectrum-corner-radius-400);
+
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.06);
+  --shadow-md: 0 2px 8px rgba(0, 0, 0, 0.08);
+  --shadow-lg: 0 8px 24px rgba(0, 0, 0, 0.12);
+
+  --transition-fast: var(--spectrum-animation-duration-100);
+  --transition-med:  var(--spectrum-animation-duration-200);
+  --transition-slow: var(--spectrum-animation-duration-400);
+
+  /* App shell dimensions (PoC-specific, no Spectrum equivalent) -------- */
+  --header-height: 48px;
+  --sidebar-width: 260px;
+  --detail-width: 360px;
+}

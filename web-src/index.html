@@ -1,0 +1,108 @@
+<!DOCTYPE html>
+<html lang="en" class="spectrum spectrum--medium spectrum--light">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <!-- Baseline CSP. frame-ancestors / Report-To should also be set server-side
+       (adobeio-static.net headers). 'unsafe-inline' on style-src is required
+       because App Builder's parcel build injects runtime style tags. No
+       script 'unsafe-inline' / 'unsafe-eval'. -->
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://*.adobe.com https://*.adobe.net; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://*.adobeaemcloud.com https://*.adobe.com; connect-src 'self' https://*.adobeaemcloud.com https://*.adobe.com https://*.adobe.net; frame-ancestors https://experience.adobe.com https://experience-stage.adobe.com https://experience-qa.adobe.com; object-src 'none'; base-uri 'self'; form-action 'none'">
+  <title>AEM Assets Dashboard</title>
+
+  <script src="src/exc-runtime.js"></script>
+
+  <link rel="stylesheet" href="src/styles/vendor/spectrum/tokens/index.css">
+  <link rel="stylesheet" href="src/styles/vendor/spectrum/typography/index.css">
+  <link rel="stylesheet" href="src/styles/vendor/spectrum/page/index.css">
+  <link rel="stylesheet" href="src/styles/vendor/spectrum/icon/index.css">
+  <link rel="stylesheet" href="src/styles/vendor/spectrum/button/index.css">
+  <link rel="stylesheet" href="src/styles/vendor/spectrum/actionbutton/index.css">
+  <link rel="stylesheet" href="src/styles/vendor/spectrum/textfield/index.css">
+  <link rel="stylesheet" href="src/styles/vendor/spectrum/checkbox/index.css">
+  <link rel="stylesheet" href="src/styles/vendor/spectrum/badge/index.css">
+  <link rel="stylesheet" href="src/styles/vendor/spectrum/statuslight/index.css">
+  <link rel="stylesheet" href="src/styles/vendor/spectrum/dialog/index.css">
+  <link rel="stylesheet" href="src/styles/vendor/spectrum/underlay/index.css">
+  <link rel="stylesheet" href="src/styles/vendor/spectrum/progressbar/index.css">
+  <link rel="stylesheet" href="src/styles/vendor/spectrum/toast/index.css">
+  <link rel="stylesheet" href="src/styles/vendor/spectrum/divider/index.css">
+  <link rel="stylesheet" href="src/styles/vendor/spectrum/fieldlabel/index.css">
+  <link rel="stylesheet" href="src/styles/vendor/spectrum/fieldgroup/index.css">
+
+  <link rel="stylesheet" href="src/styles/tokens.css">
+  <link rel="stylesheet" href="src/styles/layout.css">
+  <link rel="stylesheet" href="src/styles/components.css">
+  <link rel="stylesheet" href="src/styles/blocks/config-panel.css">
+  <link rel="stylesheet" href="src/styles/blocks/folder-tree.css">
+  <link rel="stylesheet" href="src/styles/blocks/asset-grid.css">
+  <link rel="stylesheet" href="src/styles/blocks/metadata-panel.css">
+  <link rel="stylesheet" href="src/styles/blocks/bulk-editor.css">
+  <link rel="stylesheet" href="src/styles/blocks/toast.css">
+  <link rel="stylesheet" href="src/styles/blocks/import-panel.css">
+  <link rel="stylesheet" href="src/styles/blocks/relations-viewer.css">
+</head>
+<body>
+  <header class="app-header">
+    <div class="app-header__brand">
+      <span class="app-header__logo" aria-hidden="true">◆</span>
+      <h1 class="app-header__title spectrum-Heading spectrum-Heading--sizeXS">AEM Assets Dashboard</h1>
+      <span class="spectrum-Badge spectrum-Badge--sizeS spectrum-Badge--informative" id="mode-badge" title="Current mode">mock</span>
+    </div>
+    <div class="app-header__actions">
+      <button class="spectrum-ActionButton spectrum-ActionButton--sizeM spectrum-ActionButton--quiet" id="btn-config" aria-label="Configuration" title="Configuration">
+        <span class="spectrum-ActionButton-label">⚙</span>
+      </button>
+    </div>
+  </header>
+
+  <div class="app-shell">
+    <nav class="app-sidebar" aria-label="Folder navigation">
+      <div class="app-sidebar__header">
+        <h2>Folders</h2>
+      </div>
+      <div class="app-sidebar__content" id="folder-tree">
+        <div class="placeholder">Folder tree will render here</div>
+      </div>
+    </nav>
+
+    <main class="app-main">
+      <div class="app-main__toolbar">
+        <div class="breadcrumb" id="breadcrumb">/content/dam</div>
+        <div class="app-main__actions">
+          <button class="spectrum-ActionButton spectrum-ActionButton--sizeM spectrum-ActionButton--quiet" id="btn-view-grid" aria-label="Grid view" title="Grid view">
+            <span class="spectrum-ActionButton-label">▦</span>
+          </button>
+          <button class="spectrum-ActionButton spectrum-ActionButton--sizeM spectrum-ActionButton--quiet" id="btn-view-list" aria-label="List view" title="List view">
+            <span class="spectrum-ActionButton-label">☰</span>
+          </button>
+          <button class="spectrum-Button spectrum-Button--accent spectrum-Button--sizeM" id="btn-import">
+            <span class="spectrum-Button-label">Import</span>
+          </button>
+        </div>
+      </div>
+      <div class="app-main__content" id="asset-grid">
+        <div class="placeholder">Asset grid will render here</div>
+      </div>
+    </main>
+
+    <aside class="app-detail" id="detail-panel" aria-label="Asset details">
+      <div class="app-detail__header">
+        <h2>Details</h2>
+        <button class="spectrum-ActionButton spectrum-ActionButton--sizeS spectrum-ActionButton--quiet" id="btn-close-detail" aria-label="Close">
+          <span class="spectrum-ActionButton-label">✕</span>
+        </button>
+      </div>
+      <div class="app-detail__content" id="metadata-panel">
+        <div class="placeholder">Select an asset to view details</div>
+      </div>
+    </aside>
+  </div>
+
+  <div class="toast-container" id="toast-container"></div>
+  <div class="modal-overlay" id="config-panel" hidden></div>
+  <div class="modal-overlay" id="import-panel" hidden></div>
+
+  <script type="module" src="src/index.js"></script>
+</body>
+</html>

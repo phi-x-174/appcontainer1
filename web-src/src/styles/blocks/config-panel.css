@@ -1,0 +1,50 @@
+.config-panel {
+  background: var(--color-surface);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-lg);
+  width: 520px;
+  max-width: 95vw;
+  max-height: 90vh;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.config-panel__header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: var(--space-md) var(--space-lg);
+  border-bottom: 1px solid var(--color-border);
+}
+
+.config-panel__header h2 {
+  margin: 0;
+  font-size: var(--font-size-lg);
+  font-weight: var(--font-weight-medium);
+}
+
+.config-panel__body {
+  padding: var(--space-lg);
+  overflow: auto;
+  flex: 1;
+}
+
+.config-panel__footer {
+  display: flex;
+  align-items: center;
+  gap: var(--space-sm);
+  padding: var(--space-md) var(--space-lg);
+  border-top: 1px solid var(--color-border);
+  background: var(--color-surface-alt);
+}
+
+.config-panel__status {
+  font-size: var(--font-size-sm);
+  min-height: 1.5em;
+  margin-top: var(--space-sm);
+}
+.config-panel__status--success { color: var(--color-success); }
+.config-panel__status--error   { color: var(--color-error); }
+.config-panel__status--warning { color: var(--color-warning); }
+.config-panel__status--info    { color: var(--color-text-muted); }

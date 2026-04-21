@@ -1,0 +1,64 @@
+.relations__add {
+  display: grid;
+  grid-template-columns: 100px 1fr auto;
+  gap: var(--space-xs);
+  margin-bottom: var(--space-sm);
+}
+
+.relations__list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-sm);
+}
+
+.relations__empty {
+  font-size: var(--font-size-sm);
+  color: var(--color-text-muted);
+  font-style: italic;
+}
+
+.relations__group-title {
+  font-size: var(--font-size-xs);
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--color-text-muted);
+  margin-bottom: var(--space-xs);
+}
+
+.relations__group-items {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.relations__item {
+  display: grid;
+  grid-template-columns: 16px 1fr auto;
+  gap: var(--space-sm);
+  align-items: center;
+  padding: var(--space-xs) var(--space-sm);
+  background: var(--color-surface-alt);
+  border-radius: var(--radius-sm);
+  font-size: var(--font-size-sm);
+}
+
+.relations__item-name {
+  cursor: pointer;
+  color: var(--color-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.relations__item-name:hover {
+  text-decoration: underline;
+}
+
+.relations__item-remove {
+  width: 24px;
+  height: 24px;
+  padding: 0;
+}

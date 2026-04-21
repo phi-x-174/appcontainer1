@@ -1,0 +1,34 @@
+/*
+ * Toast presentation comes from @spectrum-css/toast. These rules only layer
+ * our specifics on top:
+ *   - enter / exit animation
+ *   - the .toast__message / __detail content block we stack inside
+ *     .spectrum-Toast-content
+ */
+
+.spectrum-Toast {
+  opacity: 0;
+  transform: translateY(8px);
+  transition: opacity var(--transition-med), transform var(--transition-med);
+  min-width: 280px;
+  max-width: 420px;
+  pointer-events: auto;
+}
+
+.spectrum-Toast.is-shown     { opacity: 1; transform: translateY(0); }
+.spectrum-Toast.is-dismissed { opacity: 0; transform: translateY(-4px); }
+
+.toast__message {
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-medium);
+  color: var(--color-text-inverse);
+  word-break: break-word;
+}
+
+.toast__detail {
+  font-size: var(--font-size-xs);
+  color: var(--color-text-inverse);
+  opacity: 0.8;
+  word-break: break-word;
+  margin-top: 2px;
+}

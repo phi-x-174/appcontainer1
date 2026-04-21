@@ -1,0 +1,66 @@
+/*
+ * Residual primitive / utility styles that Spectrum doesn't own.
+ * Buttons, textfields, badges, checkboxes, toasts, progressbars, dialogs are
+ * now Spectrum CSS components — do not restyle them here.
+ */
+
+/* Field layout (label + control + hint) */
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-xs);
+  margin-bottom: var(--space-md);
+}
+
+.field__hint {
+  font-size: var(--font-size-xs);
+  color: var(--color-text-muted);
+}
+
+/* Legacy `.field__label` — most call sites now use <FieldLabel>, but a few
+   composites still wrap a raw label. Style minimally. */
+.field__label {
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-medium);
+  color: var(--color-text);
+}
+
+/* Native <select> wrappers. Spectrum has no pure-CSS Picker, so we keep
+   native select styled just enough to match. */
+.config-panel__select,
+.relations__select {
+  display: block;
+  padding: var(--space-xs) var(--space-sm);
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+  color: var(--color-text);
+  font-family: inherit;
+  font-size: var(--font-size-md);
+  line-height: 1.4;
+}
+
+.config-panel__select { width: 100%; }
+
+.config-panel__select:focus,
+.relations__select:focus {
+  outline: 2px solid var(--color-focus);
+  outline-offset: -1px;
+  border-color: var(--color-focus);
+}
+
+/* Divider */
+.divider {
+  height: 1px;
+  background: var(--color-border);
+  margin: var(--space-md) 0;
+}
+
+/* Icon — sized consistently */
+.icon {
+  display: inline-flex;
+  width: 16px;
+  height: 16px;
+  vertical-align: middle;
+}
+.icon svg { width: 100%; height: 100%; }
