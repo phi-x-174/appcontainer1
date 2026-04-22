@@ -1,0 +1,400 @@
+#!/usr/bin/env python3
+"""
+Pure-stdlib replacement for `aio app deploy` for an excshell App Builder app.
+
+What `aio app deploy` actually does (and what this script does too):
+
+  1. Token Vending Machine: GET https://firefly-tvm(-stage).adobe.io/aws/s3/<ns>
+     with HTTP Basic auth = the OpenWhisk (Runtime) namespace auth key.
+     Returns temporary AWS creds + a Bucket name.
+  2. S3 ListObjectsV2 under prefix "<ns>/" (SigV4 w/ session token).
+  3. S3 DeleteObjects (bulk) to wipe the prior upload under that prefix.
+  4. For every file in dist/dx-excshell-1/web-prod/, S3 PutObject with
+     Content-Type set from mimetypes.
+  5. I/O Management: PUT /console/.../workspaces/.../endpoints to register
+     the extension view URL (https://<ns>.adobeio-static.net/index.html).
+
+Subcommands:
+  env       Print `export …` lines for aio + this script.
+  register  Just PUT the endpoints registration (no upload).
+  deploy    Full upload + register, same effect as `aio app deploy --no-publish`.
+
+Zero third-party deps. Uses only: urllib, hmac, hashlib, base64, mimetypes,
+xml.etree, datetime, os, json, argparse. SigV4 is hand-rolled — see sigv4().
+
+All credentials come from a single Console "Download All" JSON via --creds.
+"""
+
+import argparse
+import base64
+import datetime as dt
+import hashlib
+import hmac
+import json
+import mimetypes
+import os
+import shlex
+import sys
+import urllib.parse
+import urllib.request
+from pathlib import Path
+from xml.etree import ElementTree as ET
+
+IMS_HOSTS = {
+    "prod":  "https://ims-na1.adobelogin.com",
+    "stage": "https://ims-na1-stg1.adobelogin.com",
+}
+CONSOLE_HOSTS = {
+    "prod":  "https://developers.adobe.io/console",
+    "stage": "https://developers-stage.adobe.io/console",
+}
+TVM_HOSTS = {
+    "prod":  "https://firefly-tvm.adobe.io",
+    "stage": "https://firefly-tvm-stage.adobe.io",
+}
+TVM_API_KEY = "firefly-aio-tvm"
+S3_REGION = "us-east-1"
+ADOBEIO_STATIC_HOST = "adobeio-static.net"
+DEFAULT_SCOPES = [
+    "AdobeID", "openid", "read_organizations",
+    "additional_info.projectedProductContext", "additional_info.roles",
+    "adobeio_api", "read_client_secret", "manage_client_secrets",
+]
+
+
+# ---------- tiny HTTP helpers ----------
+
+def http(method, url, headers=None, body=None, parse="json"):
+    hdrs = dict(headers or {})
+    data = body if isinstance(body, (bytes, bytearray)) else (
+        json.dumps(body).encode() if body is not None else None)
+    if data is not None and not isinstance(body, (bytes, bytearray)):
+        hdrs.setdefault("Content-Type", "application/json")
+    req = urllib.request.Request(url, data=data, method=method, headers=hdrs)
+    try:
+        with urllib.request.urlopen(req) as resp:
+            raw = resp.read()
+            if parse == "raw":
+                return resp.status, dict(resp.headers), raw
+            if not raw:
+                return resp.status, {}
+            if parse == "xml":
+                return resp.status, ET.fromstring(raw)
+            return resp.status, json.loads(raw.decode())
+    except urllib.error.HTTPError as e:
+        body = e.read().decode("utf-8", errors="replace")
+        print(f"HTTP {e.code} on {method} {url}\n{body}", file=sys.stderr)
+        raise
+
+
+# ---------- IMS token (for Console API only; TVM uses OW Basic auth) ----------
+
+def ims_token(ims_host, client_id, client_secret, scopes):
+    body = urllib.parse.urlencode({
+        "grant_type": "client_credentials",
+        "client_id": client_id, "client_secret": client_secret,
+        "scope": ",".join(scopes),
+    }).encode()
+    req = urllib.request.Request(
+        f"{ims_host}/ims/token/v3", data=body, method="POST",
+        headers={"Content-Type": "application/x-www-form-urlencoded"})
+    with urllib.request.urlopen(req) as resp:
+        return json.loads(resp.read())["access_token"]
+
+
+# ---------- SigV4 for S3 ----------
+
+def _sign(key, msg):
+    return hmac.new(key, msg.encode(), hashlib.sha256).digest()
+
+
+def _signing_key(secret, date_stamp, region, service):
+    k_date    = _sign(("AWS4" + secret).encode(), date_stamp)
+    k_region  = hmac.new(k_date,    region.encode(),  hashlib.sha256).digest()
+    k_service = hmac.new(k_region,  service.encode(), hashlib.sha256).digest()
+    return      hmac.new(k_service, b"aws4_request",  hashlib.sha256).digest()
+
+
+def sigv4_request(method, host, path, query, headers, body, creds,
+                  region=S3_REGION, service="s3"):
+    """Return (url, headers) with SigV4 auth applied. body must be bytes."""
+    body = body or b""
+    amz_date   = dt.datetime.utcnow().strftime("%Y%m%dT%H%M%SZ")
+    date_stamp = amz_date[:8]
+    payload_hash = hashlib.sha256(body).hexdigest()
+
+    h = {k.lower(): v for k, v in headers.items()}
+    h["host"] = host
+    h["x-amz-date"] = amz_date
+    h["x-amz-content-sha256"] = payload_hash
+    if creds.get("sessionToken"):
+        h["x-amz-security-token"] = creds["sessionToken"]
+
+    signed_keys = sorted(h)
+    canonical_headers = "".join(f"{k}:{h[k].strip()}\n" for k in signed_keys)
+    signed_headers = ";".join(signed_keys)
+
+    canonical_querystring = "&".join(
+        f"{urllib.parse.quote(k, safe='')}={urllib.parse.quote(str(v), safe='')}"
+        for k, v in sorted((query or {}).items()))
+
+    canonical_path = urllib.parse.quote(path, safe="/~")
+
+    canonical_request = "\n".join([
+        method, canonical_path, canonical_querystring,
+        canonical_headers, signed_headers, payload_hash])
+
+    credential_scope = f"{date_stamp}/{region}/{service}/aws4_request"
+    string_to_sign = "\n".join([
+        "AWS4-HMAC-SHA256", amz_date, credential_scope,
+        hashlib.sha256(canonical_request.encode()).hexdigest()])
+    signing_key = _signing_key(creds["secretAccessKey"], date_stamp, region, service)
+    signature = hmac.new(signing_key, string_to_sign.encode(), hashlib.sha256).hexdigest()
+
+    h["authorization"] = (
+        f"AWS4-HMAC-SHA256 Credential={creds['accessKeyId']}/{credential_scope}, "
+        f"SignedHeaders={signed_headers}, Signature={signature}")
+
+    url = f"https://{host}{canonical_path}"
+    if canonical_querystring:
+        url += f"?{canonical_querystring}"
+    return url, h
+
+
+# ---------- TVM + S3 ops ----------
+
+def tvm_get(adobe_env, namespace, ow_auth):
+    url = f"{TVM_HOSTS[adobe_env]}/aws/s3/{urllib.parse.quote(namespace)}"
+    basic = base64.b64encode(ow_auth.encode()).decode()
+    _, blob = http("GET", url, headers={
+        "Authorization": f"Basic {basic}",
+        "x-Api-Key": TVM_API_KEY,
+    })
+    return blob   # { accessKeyId, secretAccessKey, sessionToken, expiration, params.Bucket }
+
+
+def s3_host(bucket):
+    # Path-style works across all regions and avoids cert-subject-alt-name gotchas
+    # with names containing '.', but virtual-hosted is the modern default:
+    return f"{bucket}.s3.amazonaws.com"
+
+
+def s3_list(bucket, creds, prefix):
+    host = s3_host(bucket)
+    query = {"list-type": "2", "prefix": prefix}
+    url, h = sigv4_request("GET", host, "/", query, {}, b"", creds)
+    status, root = http("GET", url, headers=h, parse="xml")
+    ns = {"s3": "http://s3.amazonaws.com/doc/2006-03-01/"}
+    keys = [e.text for e in root.findall("s3:Contents/s3:Key", ns)]
+    return keys
+
+
+def s3_delete_many(bucket, creds, keys):
+    if not keys:
+        return
+    host = s3_host(bucket)
+    # Batches of 1000 (S3 limit).
+    for i in range(0, len(keys), 1000):
+        batch = keys[i:i + 1000]
+        body = ("<?xml version='1.0' encoding='UTF-8'?>"
+                "<Delete><Quiet>true</Quiet>"
+                + "".join(f"<Object><Key>{_xml_escape(k)}</Key></Object>" for k in batch)
+                + "</Delete>").encode()
+        md5 = base64.b64encode(hashlib.md5(body).digest()).decode()
+        hdrs = {
+            "Content-Type": "application/xml",
+            "Content-MD5": md5,
+            "Content-Length": str(len(body)),
+        }
+        url, h = sigv4_request("POST", host, "/", {"delete": ""}, hdrs, body, creds)
+        http("POST", url, headers=h, body=body, parse="raw")
+
+
+def _xml_escape(s):
+    return (s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;"))
+
+
+def s3_put(bucket, creds, key, body, content_type):
+    host = s3_host(bucket)
+    hdrs = {
+        "Content-Type":   content_type or "application/octet-stream",
+        "Content-Length": str(len(body)),
+    }
+    url, h = sigv4_request("PUT", host, f"/{key}", {}, hdrs, body, creds)
+    http("PUT", url, headers=h, body=body, parse="raw")
+
+
+# ---------- creds + env plumbing ----------
+
+def parse_creds(path):
+    blob = json.loads(Path(path).expanduser().read_text())
+    project = blob["project"]
+    org = project["org"]
+    workspace = project["workspace"]
+    credentials = workspace["details"].get("credentials", [])
+    s2s = next((c for c in credentials
+                if c.get("integration_type") == "oauth_server_to_server"
+                or "oauth_server_to_server" in c), None)
+    if not s2s:
+        sys.exit("No OAuth Server-to-Server credential in the JSON.")
+    oauth = s2s["oauth_server_to_server"]
+    runtime = workspace["details"].get("runtime", {})
+    namespaces = runtime.get("namespaces", []) if isinstance(runtime, dict) else []
+    runtime_ns = namespaces[0].get("name") if namespaces else None
+    runtime_auth = namespaces[0].get("auth") if namespaces else None
+    return {
+        "client_id":       oauth["client_id"],
+        "client_secret":   oauth["client_secrets"][0],
+        "scopes":          oauth.get("scopes") or DEFAULT_SCOPES,
+        "ims_org_id":      org["ims_org_id"],
+        "console_org_id":  str(org["id"]),
+        "project_id":      str(project["id"]),
+        "project_name":    project["name"],
+        "workspace_id":    str(workspace["id"]),
+        "workspace_name":  workspace["name"],
+        "app_url":         workspace.get("app_url", ""),
+        "runtime_ns":      runtime_ns,
+        "runtime_auth":    runtime_auth,
+    }
+
+
+def env_vars(creds, adobe_env):
+    ns = creds["runtime_ns"] or \
+        f"{creds['console_org_id']}-{creds['project_name'].lower()}-{creds['workspace_name'].lower()}"
+    return {
+        "AIO_runtime_namespace": ns,
+        "AIO_runtime_auth":      creds["runtime_auth"] or "",
+        "AIO_runtime_apihost":   "https://adobeioruntime.net",
+        "AIO_CLIENT_ID":         creds["client_id"],
+        "AIO_CLIENT_SECRET":     creds["client_secret"],
+        "AIO_IMS_ORG_ID":        creds["ims_org_id"],
+        "AIO_CONSOLE_ORG_ID":    creds["console_org_id"],
+        "AIO_PROJECT_ID":        creds["project_id"],
+        "AIO_WORKSPACE_ID":      creds["workspace_id"],
+        "AIO_SCOPES":            ",".join(creds["scopes"]),
+        "AIO_ENV":               adobe_env,
+    }
+
+
+# ---------- subcommands ----------
+
+def cmd_env(args):
+    creds = parse_creds(args.creds)
+    for k, v in env_vars(creds, args.env).items():
+        print(f"export {k}={shlex.quote(v or '')}")
+
+
+def cmd_register(args):
+    creds = parse_creds(args.creds)
+    token = ims_token(IMS_HOSTS[args.env], creds["client_id"],
+                      creds["client_secret"], creds["scopes"])
+    base = (f"{CONSOLE_HOSTS[args.env]}/organizations/{creds['console_org_id']}"
+            f"/projects/{creds['project_id']}"
+            f"/workspaces/{creds['workspace_id']}/endpoints")
+    headers = {"Authorization": f"Bearer {token}",
+               "x-api-key": creds["client_id"], "Accept": "application/json"}
+    _, current = http("GET", base, headers=headers)
+    existing = ({} if not current else
+                current.get("endpoints") if isinstance(current, dict) and "endpoints" in current
+                else current) or {}
+    existing[args.ext] = {args.op: [{"href": args.url, "metadata": {}}]}
+    payload = {"endpoints": existing}
+    if args.dry_run:
+        print(json.dumps(payload, indent=2))
+        print("--dry-run: not sending PUT")
+        return
+    status, resp = http("PUT", base, headers=headers, body=payload)
+    print(f"register → {status}")
+
+
+def _iter_files(root):
+    root = Path(root)
+    for p in root.rglob("*"):
+        if p.is_file():
+            yield p, p.relative_to(root).as_posix()
+
+
+def cmd_deploy(args):
+    creds = parse_creds(args.creds)
+    if not creds["runtime_auth"]:
+        sys.exit("Workspace has no Runtime namespace (runtime.namespaces is empty).\n"
+                 "Add Runtime to the workspace in Developer Console, then\n"
+                 "re-download the 'Download All' JSON.")
+    ns = creds["runtime_ns"]
+    web_dist = Path(args.web_dist).resolve()
+    if not web_dist.is_dir():
+        sys.exit(f"No such directory: {web_dist}\n"
+                 f"Run `aio app build` first, or pass --web-dist.")
+
+    print(f"[1/5] TVM: fetching temp AWS creds for namespace {ns}")
+    tvm = tvm_get(args.env, ns, creds["runtime_auth"])
+    aws = {
+        "accessKeyId":     tvm["accessKeyId"],
+        "secretAccessKey": tvm["secretAccessKey"],
+        "sessionToken":    tvm.get("sessionToken") or tvm.get("SessionToken"),
+    }
+    bucket = tvm["params"]["Bucket"]
+    print(f"      bucket={bucket}  expires={tvm.get('expiration')}")
+
+    prefix = f"{ns}/"
+    print(f"[2/5] S3: listing existing objects under {prefix}")
+    existing = s3_list(bucket, aws, prefix)
+    print(f"      found {len(existing)} existing object(s)")
+
+    if existing:
+        print(f"[3/5] S3: deleting {len(existing)} old object(s)")
+        s3_delete_many(bucket, aws, existing)
+    else:
+        print("[3/5] S3: nothing to delete")
+
+    files = list(_iter_files(web_dist))
+    print(f"[4/5] S3: uploading {len(files)} file(s) from {web_dist}")
+    for local, rel in files:
+        key = prefix + rel
+        ctype, _ = mimetypes.guess_type(rel)
+        body = local.read_bytes()
+        s3_put(bucket, aws, key, body, ctype)
+        print(f"      PUT {key}  ({ctype or 'application/octet-stream'}, {len(body)}B)")
+
+    app_url = (creds["app_url"] or f"https://{ns}.{ADOBEIO_STATIC_HOST}").rstrip("/")
+    index_url = f"{app_url}/index.html"
+    print(f"[5/5] Console: registering extension {args.ext} → {index_url}")
+    cmd_register(argparse.Namespace(
+        creds=args.creds, env=args.env,
+        url=index_url, ext=args.ext, op=args.op, dry_run=False))
+    print(f"\nDone. Launch via: https://experience-stage.adobe.com/?devMode=true#/custom-apps/"
+          if args.env == "stage"
+          else f"\nDone. Launch via: https://experience.adobe.com/#/custom-apps/")
+
+
+# ---------- argparse ----------
+
+def main():
+    ap = argparse.ArgumentParser(
+        description=__doc__,
+        formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--creds", required=True,
+                    help="Path to workspace 'Download All' JSON")
+    ap.add_argument("--env", default="prod", choices=["prod", "stage"])
+    sub = ap.add_subparsers(dest="cmd", required=True)
+
+    sub.add_parser("env", help="Print `export VAR=…` lines")
+
+    p_reg = sub.add_parser("register", help="Just PUT the endpoint registration")
+    p_reg.add_argument("--url", required=True)
+    p_reg.add_argument("--ext", default="dx/excshell/1")
+    p_reg.add_argument("--op",  default="view")
+    p_reg.add_argument("--dry-run", action="store_true")
+
+    p_dep = sub.add_parser("deploy", help="Upload web-prod + register (no aio deps)")
+    p_dep.add_argument("--web-dist", default="dist/dx-excshell-1/web-prod",
+                       help="Built web bundle dir (default: dist/dx-excshell-1/web-prod)")
+    p_dep.add_argument("--ext", default="dx/excshell/1")
+    p_dep.add_argument("--op",  default="view")
+
+    args = ap.parse_args()
+    {"env": cmd_env, "register": cmd_register, "deploy": cmd_deploy}[args.cmd](args)
+
+
+if __name__ == "__main__":
+    main()
