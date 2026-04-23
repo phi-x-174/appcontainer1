@@ -53,13 +53,39 @@ TVM_HOSTS = {
     "stage": "https://firefly-tvm-stage.adobe.io",
 }
 TVM_API_KEY = "firefly-aio-tvm"
+# aio-cli-plugin-app's defaults.CONSOLE_API_KEYS — the Console API accepts
+# these CLI client ids for the /endpoints PUT (including the server-side
+# side-effect that promotes a Production-workspace registration into
+# AppRegistry as a PENDING app). Using the workspace's own client_id has
+# worked on stage but isn't what aio does — match aio for reliability.
+CONSOLE_API_KEYS = {
+    "prod":  "aio-cli-console-auth",
+    "stage": "aio-cli-console-auth-stage",
+}
 S3_REGION = "us-east-1"
-ADOBEIO_STATIC_HOST = "adobeio-static.net"
+ADOBEIO_STATIC_HOSTS = {
+    "prod":  "adobeio-static.net",
+    "stage": "stage.adobeio-static.net",
+}
 DEFAULT_SCOPES = [
     "AdobeID", "openid", "read_organizations",
     "additional_info.projectedProductContext", "additional_info.roles",
     "adobeio_api", "read_client_secret", "manage_client_secrets",
 ]
+
+# Hardcoded by aio-cli-plugin-app's buildExcShellViewExtensionMetadata.
+# The App Builder Catalog UI reads this block to decide what to list.
+EXCSHELL_PROFILE = {
+    "client_id": "firefly-app",
+    "scope": ",".join([
+        "ab.manage", "additional_info.job_function",
+        "additional_info.projectedProductContext", "additional_info.roles",
+        "additional_info", "AdobeID", "adobeio_api",
+        "adobeio.appregistry.read", "audiencemanager_api", "creative_cloud",
+        "mps", "openid", "read_organizations", "read_pc.acp",
+        "read_pc.dma_tartan", "read_pc", "session",
+    ]),
+}
 
 
 # ---------- tiny HTTP helpers ----------
@@ -98,8 +124,13 @@ def ims_token(ims_host, client_id, client_secret, scopes):
     req = urllib.request.Request(
         f"{ims_host}/ims/token/v3", data=body, method="POST",
         headers={"Content-Type": "application/x-www-form-urlencoded"})
-    with urllib.request.urlopen(req) as resp:
-        return json.loads(resp.read())["access_token"]
+    try:
+        with urllib.request.urlopen(req) as resp:
+            return json.loads(resp.read())["access_token"]
+    except urllib.error.HTTPError as e:
+        detail = e.read().decode("utf-8", errors="replace")
+        sys.exit(f"IMS {e.code} {e.reason} on POST {ims_host}/ims/token/v3\n"
+                 f"client_id={client_id}\nscopes={','.join(scopes)}\n{detail}")
 
 
 # ---------- SigV4 for S3 ----------
@@ -231,6 +262,12 @@ def parse_creds(path):
     project = blob["project"]
     org = project["org"]
     workspace = project["workspace"]
+    services_raw = workspace["details"].get("services", [])
+    if isinstance(services_raw, str):
+        services_raw = json.loads(services_raw)
+    services = [{"name": s.get("name"),
+                 "code": s.get("code") or s.get("sdkCode")}
+                for s in services_raw]
     credentials = workspace["details"].get("credentials", [])
     s2s = next((c for c in credentials
                 if c.get("integration_type") == "oauth_server_to_server"
@@ -255,13 +292,14 @@ def parse_creds(path):
         "app_url":         workspace.get("app_url", ""),
         "runtime_ns":      runtime_ns,
         "runtime_auth":    runtime_auth,
+        "services":        services,
     }
 
 
 def env_vars(creds, adobe_env):
     ns = creds["runtime_ns"] or \
         f"{creds['console_org_id']}-{creds['project_name'].lower()}-{creds['workspace_name'].lower()}"
-    return {
+    env = {
         "AIO_runtime_namespace": ns,
         "AIO_runtime_auth":      creds["runtime_auth"] or "",
         "AIO_runtime_apihost":   "https://adobeioruntime.net",
@@ -274,6 +312,10 @@ def env_vars(creds, adobe_env):
         "AIO_SCOPES":            ",".join(creds["scopes"]),
         "AIO_ENV":               adobe_env,
     }
+    # aio expects AIO_CLI_ENV=stage to talk to stage IMS + stage Console.
+    if adobe_env == "stage":
+        env["AIO_CLI_ENV"] = "stage"
+    return env
 
 
 # ---------- subcommands ----------
@@ -292,12 +334,18 @@ def cmd_register(args):
             f"/projects/{creds['project_id']}"
             f"/workspaces/{creds['workspace_id']}/endpoints")
     headers = {"Authorization": f"Bearer {token}",
-               "x-api-key": creds["client_id"], "Accept": "application/json"}
+               "x-api-key": CONSOLE_API_KEYS[args.env],
+               "Accept": "application/json"}
     _, current = http("GET", base, headers=headers)
     existing = ({} if not current else
                 current.get("endpoints") if isinstance(current, dict) and "endpoints" in current
                 else current) or {}
-    existing[args.ext] = {args.op: [{"href": args.url, "metadata": {}}]}
+    # For dx/excshell/1 view, the App Builder Catalog UI requires
+    # metadata.services + metadata.profile — otherwise the tile never lists.
+    metadata = {}
+    if args.ext == "dx/excshell/1" and args.op == "view":
+        metadata = {"services": creds["services"], "profile": EXCSHELL_PROFILE}
+    existing[args.ext] = {args.op: [{"href": args.url, "metadata": metadata}]}
     payload = {"endpoints": existing}
     if args.dry_run:
         print(json.dumps(payload, indent=2))
@@ -321,6 +369,12 @@ def cmd_deploy(args):
                  "Add Runtime to the workspace in Developer Console, then\n"
                  "re-download the 'Download All' JSON.")
     ns = creds["runtime_ns"]
+    if creds["workspace_name"] != "Production":
+        print(f"note: workspace is '{creds['workspace_name']}', not 'Production'.\n"
+              f"      Endpoint will register, but the Developer Console backend\n"
+              f"      only creates an AppRegistry PENDING entry (needed for the\n"
+              f"      Experience Cloud catalog) for Production-named workspaces.",
+              file=sys.stderr)
     web_dist = Path(args.web_dist).resolve()
     if not web_dist.is_dir():
         sys.exit(f"No such directory: {web_dist}\n"
@@ -356,7 +410,7 @@ def cmd_deploy(args):
         s3_put(bucket, aws, key, body, ctype)
         print(f"      PUT {key}  ({ctype or 'application/octet-stream'}, {len(body)}B)")
 
-    app_url = (creds["app_url"] or f"https://{ns}.{ADOBEIO_STATIC_HOST}").rstrip("/")
+    app_url = (creds["app_url"] or f"https://{ns}.{ADOBEIO_STATIC_HOSTS[args.env]}").rstrip("/")
     index_url = f"{app_url}/index.html"
     print(f"[5/5] Console: registering extension {args.ext} → {index_url}")
     cmd_register(argparse.Namespace(
@@ -365,6 +419,22 @@ def cmd_deploy(args):
     print(f"\nDone. Launch via: https://experience-stage.adobe.com/?devMode=true#/custom-apps/"
           if args.env == "stage"
           else f"\nDone. Launch via: https://experience.adobe.com/#/custom-apps/")
+
+
+def cmd_aio(args):
+    """Exec `aio` with env vars hydrated from the creds JSON.
+
+    Example:
+      register_extension.py --creds … --env stage aio app deploy --no-publish
+    """
+    import subprocess
+    creds = parse_creds(args.creds)
+    env = dict(os.environ)
+    env.update(env_vars(creds, args.env))
+    cmd = ["aio"] + list(args.aio_args or [])
+    # Printed so the user can see what's being delegated — but NEVER the secrets.
+    print(f"+ {' '.join(shlex.quote(c) for c in cmd)}", file=sys.stderr)
+    sys.exit(subprocess.call(cmd, env=env))
 
 
 # ---------- argparse ----------
@@ -392,8 +462,14 @@ def main():
     p_dep.add_argument("--ext", default="dx/excshell/1")
     p_dep.add_argument("--op",  default="view")
 
+    p_aio = sub.add_parser("aio",
+        help="Exec `aio <args>` with env vars loaded from the creds JSON")
+    p_aio.add_argument("aio_args", nargs=argparse.REMAINDER,
+                       help="Args to pass through to aio (use -- to separate)")
+
     args = ap.parse_args()
-    {"env": cmd_env, "register": cmd_register, "deploy": cmd_deploy}[args.cmd](args)
+    {"env": cmd_env, "register": cmd_register,
+     "deploy": cmd_deploy, "aio": cmd_aio}[args.cmd](args)
 
 
 if __name__ == "__main__":
