@@ -3,8 +3,11 @@ import { getConfig, setConfig } from './config.js';
 
 let initialized = false;
 
-const CM_STAGE_AUTHOR = 'https://author-p157952-e353727-cmstg.adobeaemcloud.com';
-const CM_STAGE_DELIVERY = 'https://delivery-p157952-e353727-cmstg.adobeaemcloud.com';
+// Default program ID for first-launch developer ergonomics — the CM-stage
+// workspace this App Builder project was scaffolded against. Users can
+// replace this in the config panel; it's never hardcoded anywhere that
+// matters for security (the allowlist covers any *.adobeaemcloud.com).
+const DEFAULT_PROGRAM_ID = 'p157952-e353727-cmstg';
 
 function hydrateFromShell(ctx) {
   if (!ctx) return;
@@ -14,13 +17,12 @@ function hydrateFromShell(ctx) {
     locale: locale || navigator.language || 'en-US',
     sandbox: null,
   });
-  // Seed live-mode config. Host defaults to the CM-stage workspace this
-  // App Builder project is bound to; the config panel still lets a tester
-  // override host/apiKey. Token is in-memory only (not persisted — see config.js).
+  // Seed live-mode config. Program ID is either what the user saved
+  // previously or the scaffold default; setConfig() derives author /
+  // publish / delivery hosts from it. Token is in-memory only.
   const current = getConfig();
   setConfig({
-    host: current.host || CM_STAGE_AUTHOR,
-    deliveryHost: current.deliveryHost || CM_STAGE_DELIVERY,
+    programId: current.programId || DEFAULT_PROGRAM_ID,
     token: imsToken || '',
     mode: 'live',
   });

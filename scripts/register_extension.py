@@ -378,7 +378,7 @@ def cmd_deploy(args):
     web_dist = Path(args.web_dist).resolve()
     if not web_dist.is_dir():
         sys.exit(f"No such directory: {web_dist}\n"
-                 f"Run `aio app build` first, or pass --web-dist.")
+                 f"Pass --web-dist pointing at your static root (default: src/).")
 
     print(f"[1/5] TVM: fetching temp AWS creds for namespace {ns}")
     tvm = tvm_get(args.env, ns, creds["runtime_auth"])
@@ -457,8 +457,8 @@ def main():
     p_reg.add_argument("--dry-run", action="store_true")
 
     p_dep = sub.add_parser("deploy", help="Upload web-prod + register (no aio deps)")
-    p_dep.add_argument("--web-dist", default="dist/dx-excshell-1/web-prod",
-                       help="Built web bundle dir (default: dist/dx-excshell-1/web-prod)")
+    p_dep.add_argument("--web-dist", default="src",
+                       help="Static web root to upload (default: src/ — EDS-style, no build step)")
     p_dep.add_argument("--ext", default="dx/excshell/1")
     p_dep.add_argument("--op",  default="view")
 

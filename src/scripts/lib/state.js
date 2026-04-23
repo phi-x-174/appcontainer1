@@ -59,7 +59,7 @@ function setPath(obj, path, value) {
 }
 
 export const store = createStore({
-  config: { host: '', deliveryHost: '', apiKey: '', token: '', mode: 'mock' },
+  config: { programId: '', host: '', authorHost: '', publishHost: '', deliveryHost: '', apiKey: '', token: '', mode: 'mock' },
   shell: { imsOrg: null, locale: 'en-US', sandbox: null },
   currentFolder: null,
   folderTree: {},

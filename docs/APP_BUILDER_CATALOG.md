@@ -88,10 +88,13 @@ https://developer.adobe.com/app-builder/docs/get_started/app_builder_get_started
 Once a Production-workspace PUT creates a `PENDING` AppRegistry entry, an
 org admin has to approve it:
 
-1. Visit https://exchange-stage.adobe.com/manage/apps/ec/ABD/list/private
-   (prod: https://exchange.adobe.com/manage/apps/ec/ABD/list/private)
-2. Find the app (its `xrInfo.appId` UUID is in the AppRegistry GET response)
-3. Approve it.
+- **Prod:** https://exchange.adobe.com/manage/apps/ec/ABD/list/private
+- **Stage:** https://stage.exchange.adobe.com/manage/apps/ec/ABD/list/private
+  (note `stage.exchange.adobe.com`, not `exchange-stage.adobe.com` — the
+  latter does not resolve)
+
+Find the app by `xrInfo.appId` (UUID returned in the AppRegistry GET
+response) and approve it.
 
 The approval transition `PENDING → APPROVED` is **not exposed via any
 public API** we could find. `aio` doesn't do it; there's no documented
@@ -174,3 +177,9 @@ cover (e.g. `aio console ws ls`, interactive project selection).
   creds occasionally have `client_secrets: []` — if IMS returns 400 and
   the response body says `invalid_client`, regenerate the secret in
   Console and re-download.
+- **PUT /endpoints is locked once an AppRegistry entry exists in
+  PENDING / APPROVED / SUBMITTED state.** You'll get
+  `HTTP 400 error_code 942: "App in DRAFT|REJECTED|RETRACTED status can
+  only be updated"`. To change the registered URL or metadata after a
+  first publish, retract the app in the Exchange admin UI (moves it to
+  RETRACTED), then PUT, then resubmit. This isn't documented anywhere.

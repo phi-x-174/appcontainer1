@@ -1,6 +1,6 @@
 import { el, qs, empty, on } from '../lib/dom.js';
 import { sButton, sActionButton, sTextfield, sTextarea, sDialog, sFieldLabel } from '../lib/spectrum.js';
-import { getConfig, setConfig, resetConfig, validateHost, inUnifiedShell } from '../config.js';
+import { getConfig, setConfig, resetConfig, validateProgramId, deriveHosts, inUnifiedShell } from '../config.js';
 import { store } from '../lib/state.js';
 
 export function mountConfigPanel(root) {
@@ -43,19 +43,13 @@ export function mountConfigPanel(root) {
               ),
               'Mock mode uses canned responses; Live mode calls your AEM instance.',
             ),
-        field('AEM Author Host',
+        field('AEM Program ID',
           sTextfield({
-            name: 'host', type: 'url',
-            placeholder: 'https://author-pXXXXX-eYYYYYY.adobeaemcloud.com',
-            value: cfg.host,
+            name: 'programId', type: 'text',
+            placeholder: 'pXXXXX-eYYYYYY[-cmstg]',
+            value: cfg.programId || '',
           }),
-        ),
-        field('Delivery Host (optional)',
-          sTextfield({
-            name: 'deliveryHost', type: 'url',
-            placeholder: 'https://delivery-pXXXXX-eYYYYYY.adobeaemcloud.com',
-            value: cfg.deliveryHost,
-          }),
+          derivedHintText(cfg.programId),
         ),
         field('API Key (Client ID)',
           sTextfield({ name: 'apiKey', type: 'text', value: cfg.apiKey }),
@@ -82,11 +76,18 @@ export function mountConfigPanel(root) {
     return {
       // If the mode select is hidden (shell-locked), keep whatever the store has.
       mode: modeSelect ? modeSelect.value : getConfig().mode,
-      host: qs('[name=host]', p).value.trim(),
-      deliveryHost: qs('[name=deliveryHost]', p).value.trim(),
+      programId: qs('[name=programId]', p).value.trim(),
       apiKey: qs('[name=apiKey]', p).value.trim(),
       token: qs('[name=token]', p).value.trim(),
     };
+  }
+
+  function derivedHintText(programId) {
+    if (!programId) return 'Derives author/publish/delivery hosts automatically.';
+    const v = validateProgramId(programId);
+    if (!v.ok) return v.error;
+    const { authorHost, publishHost, deliveryHost } = deriveHosts(programId);
+    return `author: ${authorHost}  •  publish: ${publishHost}  •  delivery: ${deliveryHost}`;
   }
 
   function setStatus(msg, kind = 'info') {
@@ -99,8 +100,8 @@ export function mountConfigPanel(root) {
   function doSave() {
     const next = collect();
     if (next.mode === 'live') {
-      const hv = validateHost(next.host);
-      if (!hv.ok) { setStatus('Host: ' + hv.error, 'error'); return; }
+      const pv = validateProgramId(next.programId);
+      if (!pv.ok) { setStatus('Program ID: ' + pv.error, 'error'); return; }
     }
     setConfig(next);
     setStatus('Saved', 'success');
@@ -116,7 +117,7 @@ export function mountConfigPanel(root) {
   async function doTest() {
     const next = collect();
     if (next.mode === 'mock') { setStatus('Mock mode — connection OK (simulated)', 'success'); return; }
-    if (!next.host) { setStatus('Enter a host first', 'error'); return; }
+    if (!next.programId) { setStatus('Enter a program ID first', 'error'); return; }
     setStatus('Live connection test not yet implemented', 'warning');
   }
 

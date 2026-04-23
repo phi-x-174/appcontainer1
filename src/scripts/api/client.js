@@ -1,4 +1,4 @@
-import { getConfig, validateHost } from '../config.js';
+import { getConfig } from '../config.js';
 import { mockFetch } from './mock/mock-client.js';
 
 const MAX_RETRIES = 3;
@@ -15,11 +15,17 @@ function configuredOrigin() {
   const cfg = getConfig();
   if (cfg.mode === 'mock') return new URL(MOCK_BASE).origin;
   if (!cfg.host) return null;
-  // Only trust the configured host if it passes the allowlist regex. An
-  // attacker who sets config.host directly (via XSS / store mutation) cannot
-  // make the client attach auth to a non-allowlisted origin.
-  if (!validateHost(cfg.host).ok) return null;
-  try { return new URL(cfg.host).origin; } catch { return null; }
+  // Defense in depth: even though cfg.host is normally derived from a
+  // validated programId, re-check the origin shape here so an attacker who
+  // mutates the store directly cannot force auth headers at a
+  // non-allowlisted origin.
+  try {
+    const u = new URL(cfg.host);
+    if (u.protocol !== 'https:') return null;
+    const h = u.hostname.toLowerCase();
+    if (!h.endsWith('.adobeaemcloud.com') || h === 'adobeaemcloud.com') return null;
+    return u.origin;
+  } catch { return null; }
 }
 
 function isSameOriginAsConfig(urlString) {
