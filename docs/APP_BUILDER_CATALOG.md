@@ -14,13 +14,38 @@ Three datastores are involved, in this order:
    org-scoped registry the Experience Cloud catalog reads from. **Written
    server-side as a side-effect of the PUT above, but only when the target
    workspace is named exactly `Production`.** No public write API.
-3. **Exchange admin** (`exchange[-stage].adobe.com/manage/apps/ec/ABD/list/private`)
-   — where an org admin flips an AppRegistry entry from `PENDING` to
-   `APPROVED`. The catalog only lists `APPROVED` entries.
+3. **Exchange admin** (`exchange.adobe.com` for prod, `stage.exchange.adobe.com`
+   for stage, paths under `/manage/apps/ec/{imsOrg}/ABD/private/`) — where
+   an org admin flips an AppRegistry entry from `PENDING` to `PUBLISHED`
+   (Exchange's term for approved). The catalog only lists `PUBLISHED`
+   entries.
 
 All three must be populated for a tile to appear. Missing any one produces
 the "No Apps available — You haven't been assigned access to any apps yet"
 empty state, regardless of IMS role.
+
+### Hosting dimension (orthogonal to the three datastores above)
+
+The extension's `href` has to actually resolve. For an App Builder app the
+static bundle lives in an S3 bucket fronted by CloudFront:
+
+- **prod TVM** (`firefly-tvm.adobe.io`) → bucket `adobeio-prod-cna`, served
+  at `https://<namespace>.adobeio-static.net/`.
+- **stage TVM** (`firefly-tvm-stage.adobe.io`) → bucket `adobe-cna`, served
+  at `https://<namespace>.stage.adobeio-static.net/`.
+
+Which TVM a given workspace uses is **independent of which Developer Console
+env (`prod`/`stage`) the workspace was created in**. A stage-Console
+workspace can perfectly well have its runtime bucket on the prod TVM; the
+only way to know is to inspect the workspace's registered `app_url` or
+probe both TVMs and see which bucket returns the current artifact. The
+`register_extension.py deploy` subcommand takes `--tvm {prod,stage}` to
+override the default (which matches `--env`).
+
+The registered endpoint URL (written into both `/endpoints` and the frozen
+AppRegistry `href`) must match the TVM used — so always register
+`*.adobeio-static.net` when uploading via prod TVM, and
+`*.stage.adobeio-static.net` when uploading via stage TVM.
 
 ## What `aio app deploy --publish` actually does
 
@@ -96,7 +121,10 @@ org admin has to approve it:
 Find the app by `xrInfo.appId` (UUID returned in the AppRegistry GET
 response) and approve it.
 
-The approval transition `PENDING → APPROVED` is **not exposed via any
+Note: in AppRegistry GET responses the approved state appears as
+`status=PUBLISHED` (not `APPROVED`). The catalog treats both as visible.
+
+The approval transition `PENDING → PUBLISHED` is **not exposed via any
 public API** we could find. `aio` doesn't do it; there's no documented
 `PATCH`/`POST` in `aio-lib-console`, `aio-cli-plugin-app`, or the Console
 OpenAPI spec. The Exchange admin UI is the only known path. This is an
@@ -123,8 +151,11 @@ hits the same base URL:
 GET {appregistry-base}/myxchng/v1/org/{imsOrg}/xtn/{ext}/{version}?auth=true&workspace={ws}
 ```
 
-The catalog filters the response to `status == APPROVED`, which is why an
-unapproved PENDING entry still doesn't produce a tile.
+The catalog filters the response to the approved-equivalent states
+(`APPROVED` / `PUBLISHED`), which is why an unapproved `PENDING` entry
+still doesn't produce a tile. Note the AppRegistry GET actually returns
+`status: "PUBLISHED"` for approved apps — run
+`scripts/register_extension.py --creds … status` to see the current state.
 
 ## `?localDevUrl=` is a red herring
 
@@ -142,10 +173,11 @@ approval step:
 
 | Step                          | aio command            | Python script                                    |
 |------------------------------ |------------------------|--------------------------------------------------|
-| TVM → S3 upload of web assets | `aio app deploy`       | `deploy` subcommand                              |
+| TVM → S3 upload of web assets | `aio app deploy`       | `deploy` subcommand (default web root: `./src`, no build step) |
 | `PUT /endpoints` with metadata| `aio app deploy --publish` | `register` / `deploy` (uses `CONSOLE_API_KEYS`)  |
 | AppRegistry `PENDING` entry   | server-side side-effect of the PUT (if Production workspace) | same — no explicit call |
-| `PENDING → APPROVED`          | manual in Exchange     | manual in Exchange                               |
+| Read approval state           | (none)                 | `status` subcommand — hits AppRegistry `myxchng/v1/org/.../xtn/...` |
+| `PENDING → PUBLISHED`         | manual in Exchange     | manual in Exchange                               |
 
 The script now also uses `x-api-key: aio-cli-console-auth[-stage]` on the
 endpoints PUT, matching aio exactly, so the side-effect behaviour is
@@ -166,10 +198,16 @@ cover (e.g. `aio console ws ls`, interactive project selection).
   `{"error":"invalid_client","error_description":"invalid client_id parameter"}`
   from `ims-na1.adobelogin.com`, because prod IMS legitimately doesn't
   know the stage-issued client_id.
-- **Stage static host has an extra segment.** Prod: `<ns>.adobeio-static.net`.
-  Stage: `<ns>.stage.adobeio-static.net`. The "Download All" JSON's
-  `workspace.app_url` field is sometimes missing the `.stage.` — trust the
-  Console's App Builder CDN tab over the JSON.
+- **TVM env is independent of Console env.** Each TVM maps to its own S3
+  bucket and its own CloudFront hostname: prod → `<ns>.adobeio-static.net`
+  (bucket `adobeio-prod-cna`), stage → `<ns>.stage.adobeio-static.net`
+  (bucket `adobe-cna`). A stage-Console workspace's runtime bucket may be
+  on either TVM — the creds JSON's `app_url` is the authoritative record,
+  and may or may not include the `.stage.` segment. `aio app deploy` picks
+  the right TVM from internal workspace metadata; `register_extension.py
+  deploy` defaults to `--tvm == --env` and exposes `--tvm` as an explicit
+  override. The registered endpoint URL must match the TVM you uploaded to,
+  since they're separate distributions in front of separate buckets.
 - **System Admin is not enough on its own.** Being org System Admin
   doesn't bypass the AppRegistry `APPROVED` filter. The app still has to
   be submitted and approved.
@@ -178,8 +216,16 @@ cover (e.g. `aio console ws ls`, interactive project selection).
   the response body says `invalid_client`, regenerate the secret in
   Console and re-download.
 - **PUT /endpoints is locked once an AppRegistry entry exists in
-  PENDING / APPROVED / SUBMITTED state.** You'll get
+  PENDING / SUBMITTED / PUBLISHED state.** You'll get
   `HTTP 400 error_code 942: "App in DRAFT|REJECTED|RETRACTED status can
   only be updated"`. To change the registered URL or metadata after a
   first publish, retract the app in the Exchange admin UI (moves it to
   RETRACTED), then PUT, then resubmit. This isn't documented anywhere.
+  `register_extension.py` catches this error and prints a friendly message
+  with the Exchange admin URL instead of a stack trace.
+- **AppRegistry `href` is frozen at publish.** The `/endpoints` PUT is
+  authoritative for the Console datastore, but the copy in AppRegistry
+  that Exchange + catalog read from is taken at the moment the app is
+  submitted / approved. Subsequent `/endpoints` PUTs do **not** update the
+  `href` shown in Exchange or loaded by the Shell. To change it in
+  production you must retract → PUT → resubmit → re-approve.

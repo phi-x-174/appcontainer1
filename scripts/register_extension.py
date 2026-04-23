@@ -9,15 +9,36 @@ What `aio app deploy` actually does (and what this script does too):
      Returns temporary AWS creds + a Bucket name.
   2. S3 ListObjectsV2 under prefix "<ns>/" (SigV4 w/ session token).
   3. S3 DeleteObjects (bulk) to wipe the prior upload under that prefix.
-  4. For every file in dist/dx-excshell-1/web-prod/, S3 PutObject with
-     Content-Type set from mimetypes.
+  4. For every file under the static web root (default: ./src — no build
+     step, EDS-style), S3 PutObject with Content-Type set from mimetypes.
+     Skips .DS_Store, Thumbs.db, .git, *.swp, *~.
   5. I/O Management: PUT /console/.../workspaces/.../endpoints to register
      the extension view URL (https://<ns>.adobeio-static.net/index.html).
 
 Subcommands:
   env       Print `export …` lines for aio + this script.
   register  Just PUT the endpoints registration (no upload).
+  status    Check AppRegistry approval status (PENDING / PUBLISHED / REJECTED).
   deploy    Full upload + register, same effect as `aio app deploy --no-publish`.
+  aio       Exec aio with the right env vars loaded from the creds JSON.
+
+A few subtleties learned the hard way:
+
+- The TVM env (S3 bucket) is independent of the Console env (IMS + /endpoints
+  API). A workspace created under stage Developer Console may have its
+  runtime bucket on prod TVM or stage TVM — the registered `app_url` in the
+  creds JSON is the only ground truth. `deploy` accepts `--tvm {prod,stage}`
+  to override; default matches `--env`.
+- stage TVM bucket `adobe-cna` is served at `*.stage.adobeio-static.net`;
+  prod TVM bucket `adobeio-prod-cna` is served at `*.adobeio-static.net`.
+  The registered endpoint URL is derived from `--tvm` so the PUT lands at
+  the same host the upload went to.
+- Approval status in AppRegistry appears as `PUBLISHED` (not `APPROVED`).
+- Catalog listings + AppRegistry record creation only happen for workspaces
+  literally named `Production`. Endpoints PUTs still succeed for other
+  workspace names, but never surface in the Exchange catalog.
+- error_code 942 on /endpoints means the AppRegistry entry is DRAFT/REJECTED/
+  RETRACTED — approve or retract via https://stage.exchange.adobe.com/ first.
 
 Zero third-party deps. Uses only: urllib, hmac, hashlib, base64, mimetypes,
 xml.etree, datetime, os, json, argparse. SigV4 is hand-rolled — see sigv4().
@@ -67,6 +88,10 @@ ADOBEIO_STATIC_HOSTS = {
     "prod":  "adobeio-static.net",
     "stage": "stage.adobeio-static.net",
 }
+APPREGISTRY_HOSTS = {
+    "prod":  "https://appregistry.adobe.io",
+    "stage": "https://appregistry-stage.adobe.io",
+}
 DEFAULT_SCOPES = [
     "AdobeID", "openid", "read_organizations",
     "additional_info.projectedProductContext", "additional_info.roles",
@@ -109,8 +134,41 @@ def http(method, url, headers=None, body=None, parse="json"):
             return resp.status, json.loads(raw.decode())
     except urllib.error.HTTPError as e:
         body = e.read().decode("utf-8", errors="replace")
-        print(f"HTTP {e.code} on {method} {url}\n{body}", file=sys.stderr)
+        e.body = body
         raise
+
+
+def _explain_endpoint_error(e, adobe_env):
+    """Turn a Console /endpoints HTTPError into a friendly message."""
+    body = getattr(e, "body", "") or ""
+    code = None
+    msg = None
+    try:
+        outer = json.loads(body)
+        inner_raw = outer[0].get("message") if isinstance(outer, list) and outer else None
+        if inner_raw:
+            inner = json.loads(inner_raw)
+            err = (inner.get("errors") or [{}])[0]
+            code = err.get("error_code")
+            msg = err.get("message")
+    except Exception:
+        pass
+
+    print(f"\n✗ Endpoint registration failed (HTTP {e.code}).", file=sys.stderr)
+    if code == "942":
+        exchange = ("https://stage.exchange.adobe.com/" if adobe_env == "stage"
+                    else "https://exchange.adobe.com/")
+        print(
+            "  error_code 942: your app is PENDING approval in App Registry,\n"
+            "  and the /endpoints PUT is locked until it's approved or retracted.\n\n"
+            "  The S3 upload succeeded — the new bundle is live at the static URL.\n"
+            "  Only the Developer Console endpoint metadata PUT was blocked.\n\n"
+            f"  Review / approve / retract at:\n    {exchange}\n",
+            file=sys.stderr)
+    elif code:
+        print(f"  error_code {code}: {msg or '(no detail)'}", file=sys.stderr)
+    else:
+        print(f"  raw: {body[:500]}", file=sys.stderr)
 
 
 # ---------- IMS token (for Console API only; TVM uses OW Basic auth) ----------
@@ -351,14 +409,94 @@ def cmd_register(args):
         print(json.dumps(payload, indent=2))
         print("--dry-run: not sending PUT")
         return
-    status, resp = http("PUT", base, headers=headers, body=payload)
+    try:
+        status, resp = http("PUT", base, headers=headers, body=payload)
+    except urllib.error.HTTPError as e:
+        _explain_endpoint_error(e, args.env)
+        sys.exit(1)
     print(f"register → {status}")
+
+
+_IGNORED_NAMES = {".DS_Store", "Thumbs.db", ".git"}
+_IGNORED_SUFFIXES = (".swp", "~")
+
+
+def _ignored(path):
+    parts = path.parts
+    if any(seg in _IGNORED_NAMES for seg in parts):
+        return True
+    name = path.name
+    if name.startswith(".DS_Store") or name.endswith(_IGNORED_SUFFIXES):
+        return True
+    return False
+
+
+def cmd_status(args):
+    """Check AppRegistry for the current approval status of this workspace's app."""
+    creds = parse_creds(args.creds)
+    token = ims_token(IMS_HOSTS[args.env], creds["client_id"],
+                      creds["client_secret"], creds["scopes"])
+    ims_org = creds["ims_org_id"]
+    ws = creds["workspace_name"]
+    ext = args.ext
+    url = (f"{APPREGISTRY_HOSTS[args.env]}/myxchng/v1/org/"
+           f"{urllib.parse.quote(ims_org)}/xtn/{ext}?auth=true&workspace={urllib.parse.quote(ws)}")
+    headers = {"Authorization": f"Bearer {token}",
+               "x-api-key": CONSOLE_API_KEYS[args.env],
+               "Accept": "application/json"}
+    print(f"GET {url}")
+    try:
+        status, resp = http("GET", url, headers=headers)
+    except urllib.error.HTTPError as e:
+        print(f"\n✗ AppRegistry returned HTTP {e.code}", file=sys.stderr)
+        print(f"  body: {getattr(e, 'body', '')[:500]}", file=sys.stderr)
+        sys.exit(1)
+
+    entries = resp if isinstance(resp, list) else (resp.get("apps") or [resp])
+    if not entries:
+        print(f"\n✗ No AppRegistry entry for {ext} in workspace '{ws}'.")
+        print("  App has not been registered, or the endpoint PUT did not create")
+        print("  an AppRegistry record (workspace must be named 'Production').")
+        sys.exit(2)
+
+    print(f"\nFound {len(entries)} entry / entries for {ext} (org={ims_org}):\n")
+    any_approved = False
+    for e in entries:
+        xr = e.get("xrInfo") or {}
+        app_id    = xr.get("appId") or e.get("appId") or "?"
+        s         = (xr.get("status") or e.get("status") or "UNKNOWN").upper()
+        name      = xr.get("name") or e.get("name") or ""
+        supports  = e.get("supportedWorkspaces") or e.get("workspace") or ""
+        href = ""
+        for op in (e.get("operations") or {}).values():
+            if isinstance(op, list) and op and isinstance(op[0], dict):
+                href = op[0].get("href") or href
+                break
+        approved = s in ("APPROVED", "PUBLISHED")
+        glyph = "✓" if approved else ("⏳" if s == "PENDING" else "✗")
+        print(f"  {glyph} status={s}  appId={app_id}")
+        if name:     print(f"      name: {name}")
+        if href:     print(f"      view: {href}")
+        if supports: print(f"      workspaces: {supports}")
+        if approved:
+            any_approved = True
+
+    exchange = ("https://stage.exchange.adobe.com/" if args.env == "stage"
+                else "https://exchange.adobe.com/")
+    if any_approved:
+        catalog = ("https://experience-stage.adobe.com/#/custom-apps/"
+                   if args.env == "stage"
+                   else "https://experience.adobe.com/#/custom-apps/")
+        print(f"\n✓ At least one entry is APPROVED — app should appear in:\n    {catalog}")
+    else:
+        print(f"\n  Not yet APPROVED. Review at:\n    {exchange}")
+        sys.exit(2)
 
 
 def _iter_files(root):
     root = Path(root)
     for p in root.rglob("*"):
-        if p.is_file():
+        if p.is_file() and not _ignored(p):
             yield p, p.relative_to(root).as_posix()
 
 
@@ -380,8 +518,13 @@ def cmd_deploy(args):
         sys.exit(f"No such directory: {web_dist}\n"
                  f"Pass --web-dist pointing at your static root (default: src/).")
 
-    print(f"[1/5] TVM: fetching temp AWS creds for namespace {ns}")
-    tvm = tvm_get(args.env, ns, creds["runtime_auth"])
+    # --tvm overrides the TVM to use for S3. Defaults to args.env but some
+    # workspaces have a stage Console registration while their runtime bucket
+    # lives in prod (namespace/app_url uses the prod `adobeio-static.net` host,
+    # not `stage.adobeio-static.net`). In that case pass --tvm prod.
+    tvm_env = getattr(args, "tvm", None) or args.env
+    print(f"[1/5] TVM: fetching temp AWS creds for namespace {ns} (tvm={tvm_env})")
+    tvm = tvm_get(tvm_env, ns, creds["runtime_auth"])
     aws = {
         "accessKeyId":     tvm["accessKeyId"],
         "secretAccessKey": tvm["secretAccessKey"],
@@ -410,7 +553,9 @@ def cmd_deploy(args):
         s3_put(bucket, aws, key, body, ctype)
         print(f"      PUT {key}  ({ctype or 'application/octet-stream'}, {len(body)}B)")
 
-    app_url = (creds["app_url"] or f"https://{ns}.{ADOBEIO_STATIC_HOSTS[args.env]}").rstrip("/")
+    # The registered URL must match the host that TVM-env actually serves.
+    # prod TVM → *.adobeio-static.net; stage TVM → *.stage.adobeio-static.net.
+    app_url = f"https://{ns}.{ADOBEIO_STATIC_HOSTS[tvm_env]}"
     index_url = f"{app_url}/index.html"
     print(f"[5/5] Console: registering extension {args.ext} → {index_url}")
     cmd_register(argparse.Namespace(
@@ -456,11 +601,17 @@ def main():
     p_reg.add_argument("--op",  default="view")
     p_reg.add_argument("--dry-run", action="store_true")
 
+    p_st = sub.add_parser("status", help="Check AppRegistry approval status for this workspace's app")
+    p_st.add_argument("--ext", default="dx/excshell/1")
+
     p_dep = sub.add_parser("deploy", help="Upload web-prod + register (no aio deps)")
     p_dep.add_argument("--web-dist", default="src",
                        help="Static web root to upload (default: src/ — EDS-style, no build step)")
     p_dep.add_argument("--ext", default="dx/excshell/1")
     p_dep.add_argument("--op",  default="view")
+    p_dep.add_argument("--tvm", choices=["prod", "stage"], default=None,
+                       help="Override TVM env (default: same as --env). Some stage-Console "
+                            "workspaces have a prod-side runtime bucket; use --tvm prod there.")
 
     p_aio = sub.add_parser("aio",
         help="Exec `aio <args>` with env vars loaded from the creds JSON")
@@ -468,7 +619,7 @@ def main():
                        help="Args to pass through to aio (use -- to separate)")
 
     args = ap.parse_args()
-    {"env": cmd_env, "register": cmd_register,
+    {"env": cmd_env, "register": cmd_register, "status": cmd_status,
      "deploy": cmd_deploy, "aio": cmd_aio}[args.cmd](args)
 
 

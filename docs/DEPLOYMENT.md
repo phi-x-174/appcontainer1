@@ -1,20 +1,27 @@
 # Deploying with `scripts/register_extension.py`
 
-A pure-stdlib Python replacement for `aio app deploy --no-publish`. No npm,
-no `@adobe/aio-*` dependencies at deploy time — the only runtime inputs are
+A pure-stdlib Python replacement for `aio app deploy`. No npm, no
+`@adobe/aio-*` dependencies at deploy time — the only runtime inputs are
 Python 3.9+ and a Developer Console credentials JSON.
 
 ## Why this exists
 
-`aio app deploy` pulls ~1060 transitive npm packages. This script
-reimplements the three things `aio` actually does during a static-SPA deploy:
+`aio app deploy` pulls ~1000 transitive npm packages. This script
+reimplements the four things `aio` actually does during a static-SPA deploy:
 
 1. Exchanges the workspace's OpenWhisk (Runtime) auth key for temporary AWS
-   credentials via Adobe's Token Vending Machine.
-2. Uploads `dist/dx-excshell-1/web-prod/` to the scoped prefix in
-   `*.adobeio-static.net`'s S3 bucket (ListObjects → DeleteObjects → PutObject).
+   credentials via Adobe's Token Vending Machine (TVM).
+2. Uploads the static web root to the namespace-scoped prefix in the
+   adobeio-static S3 bucket (ListObjects → DeleteObjects → PutObject).
 3. Registers the excshell extension point against the workspace by `PUT`ing
-   to the I/O Management API's `/endpoints` resource.
+   to the Developer Console `/endpoints` resource (which has the server-side
+   side-effect of creating a `PENDING` entry in AppRegistry, **only** for
+   workspaces named literally `Production`).
+4. Optional read-back of AppRegistry approval state.
+
+This project is set up for **EDS-style zero-build deployment** — the app
+under `./src` is shipped as-is, no bundler, no transpilation, no hashed
+filenames. `deploy` defaults to `--web-dist src`.
 
 ## Prerequisites
 
@@ -28,158 +35,170 @@ reimplements the three things `aio` actually does during a static-SPA deploy:
    - **Runtime** namespace (**Add service → Runtime**). The script checks
      this and exits with a clear message if the creds JSON's
      `runtime.namespaces[0]` is empty.
-4. A local build: the script uploads, it does not build. Produce
-   `dist/dx-excshell-1/web-prod/` however you like. Options:
-   - `aio app build` (uses parcel, pulls the npm deps you're avoiding at
-     deploy time but still lighter than a full deploy).
-   - Any equivalent bundler — `esbuild`, `parcel` directly, a `Makefile`. The
-     script doesn't care how the bundle was produced, only that `index.html`
-     sits at the root of the directory you point it at.
+4. A static `./src/` tree with `index.html` at its root. No build step.
 
 ## Subcommands
 
 Global options (required for all subcommands):
 
 - `--creds PATH` — path to the workspace JSON.
-- `--env {prod,stage}` — Adobe environment (default `prod`). This project
-  uses `stage`.
+- `--env {prod,stage}` — Adobe Developer Console environment (default
+  `prod`). This controls IMS host and Console API host. **It does not
+  control which S3 bucket / static host gets used** — see `--tvm` on
+  `deploy`.
 
 ### `env` — print `export` lines
 
 For manual aio invocations or to inspect what the script will use. The
-output is shell-safe (values are `shlex.quote`'d).
+output is shell-safe (`shlex.quote`'d).
 
 ```sh
 python3 scripts/register_extension.py \
-    --creds secrets/App1-302336-Stage.json --env stage env
+    --creds secrets/App1-302336-Production.json --env stage env
 ```
 
-Example output:
+### `status` — check AppRegistry approval state
 
-```
-export AIO_runtime_namespace=302336-app1-stage
-export AIO_runtime_auth='<ow-uuid:ow-key>'
-export AIO_CLIENT_ID=6742c376be21486bbe22a6cf4063376f
-export AIO_CLIENT_SECRET='s8e-…'
-export AIO_IMS_ORG_ID=2C5921CD69C6458D0A49420F@AdobeOrg
-export AIO_CONSOLE_ORG_ID=302336
-export AIO_PROJECT_ID=4566206088344893848
-export AIO_WORKSPACE_ID=4566206088344898120
-export AIO_ENV=stage
+```sh
+python3 scripts/register_extension.py \
+    --creds secrets/App1-302336-Production.json --env stage status
 ```
 
-Source it with `eval "$(…)"` if you want the values in your current shell.
+Hits `appregistry[-stage].adobe.io/myxchng/v1/org/{imsOrg}/xtn/{ext}` and
+prints the current `status`, `appId`, registered `href`, and where to
+review approvals. `status=PUBLISHED` means the app is approved and
+catalog-listable; `PENDING` means waiting for org-admin approval;
+`DRAFT` / `REJECTED` / `RETRACTED` means `/endpoints` PUTs are writable
+again but the app won't appear in the catalog.
+
+Exits non-zero if the app is not yet approved, so it's usable in CI gates.
 
 ### `register` — only register an endpoint URL
 
 PUTs a single entry into the workspace's `/endpoints` resource without
-uploading anything. Use when the SPA is hosted elsewhere (e.g. a static CDN
-you already manage) and you only want to tell Experience Cloud where to find
-it.
+uploading anything. Use when the SPA is hosted elsewhere and you only
+want to tell Experience Cloud where to find it.
 
 ```sh
 python3 scripts/register_extension.py \
-    --creds secrets/App1-302336-Stage.json --env stage \
+    --creds secrets/App1-302336-Production.json --env stage \
     register \
-    --url https://development-302336-app1-stage.adobeio-static.net/index.html \
+    --url https://development-302336-app1.adobeio-static.net/index.html \
     --dry-run
 ```
 
-Options:
-
-- `--url` (required) — public URL of `index.html`.
-- `--ext` (default `dx/excshell/1`) — extension point name.
-- `--op` (default `view`) — operation name; for excshell it's always `view`.
-- `--dry-run` — print the merged payload without sending the PUT.
-
-The script reads the current endpoints first and merges; other extension
-points on the same workspace are preserved.
+Options: `--url` (required), `--ext` (default `dx/excshell/1`),
+`--op` (default `view`), `--dry-run`.
 
 ### `deploy` — upload + register (recommended)
 
-End-to-end equivalent of `aio app deploy --no-publish`.
+End-to-end equivalent of `aio app deploy --no-publish`, without the build.
 
 ```sh
 python3 scripts/register_extension.py \
-    --creds secrets/App1-302336-Stage.json --env stage \
-    deploy
+    --creds secrets/App1-302336-Production.json --env stage \
+    deploy --tvm prod
 ```
 
 Options:
 
-- `--web-dist PATH` (default `dist/dx-excshell-1/web-prod`) — bundle to upload.
-- `--ext`, `--op` — as above.
+- `--web-dist PATH` (default `src`) — static web root to upload. Skips
+  `.DS_Store`, `Thumbs.db`, `.git`, `*.swp`, `*~`.
+- `--tvm {prod,stage}` — explicit TVM override. Defaults to the value of
+  `--env`. **This is orthogonal to `--env`** — see below.
+- `--ext`, `--op` — extension point and operation names.
 
-Output is a five-step progress log:
+Output is a five-step progress log ending with the registered URL:
 
 ```
-[1/5] TVM: fetching temp AWS creds for namespace 302336-app1-stage
-      bucket=firefly-adobeio-static-stage  expires=2026-04-22T…
-[2/5] S3: listing existing objects under 302336-app1-stage/
+[1/5] TVM: fetching temp AWS creds for namespace <ns> (tvm=prod)
+      bucket=adobeio-prod-cna  expires=…
+[2/5] S3: listing existing objects under <ns>/
 [3/5] S3: deleting N old object(s)
-[4/5] S3: uploading M file(s) from …/dist/dx-excshell-1/web-prod
-[5/5] Console: registering extension dx/excshell/1 → https://…/index.html
+[4/5] S3: uploading M file(s) from ./src
+[5/5] Console: registering extension dx/excshell/1 → https://<ns>.adobeio-static.net/index.html
 ```
 
-After a successful run, the app is reachable at
-`https://<ns>.adobeio-static.net/index.html` and the extension is registered
-against the workspace; the Experience Cloud custom-apps UI
-(`https://experience-stage.adobe.com/?devMode=true#/custom-apps/`) will show
-a launchable tile for the configured IMS org.
+## `--tvm` vs `--env` (important)
+
+The Developer Console env (`--env`) and the runtime TVM env (`--tvm`) are
+**independent dimensions**:
+
+| TVM env   | Bucket               | Served at                                      |
+|-----------|----------------------|------------------------------------------------|
+| `prod`    | `adobeio-prod-cna`   | `https://<ns>.adobeio-static.net/`             |
+| `stage`   | `adobe-cna`          | `https://<ns>.stage.adobeio-static.net/`       |
+
+A workspace created under stage Developer Console can have its runtime
+bucket on either TVM. The creds JSON's `workspace.app_url` is the
+authoritative record of which one — inspect it before your first deploy.
+
+This repo's workspace `App1-302336-Production` is a stage-Console
+workspace but its runtime is on **prod TVM**. Deploys must use
+`--env stage --tvm prod`. `aio app deploy` figures this out from
+internal workspace metadata; this script requires you to state it.
+
+The registered endpoint URL is derived from `--tvm`, so it always matches
+the bucket the upload went to. Registering a URL on a different host from
+where the bundle was uploaded is the #1 reason an approved app still
+"doesn't update" after deploy.
 
 ## Troubleshooting
 
+**`HTTP 400 error_code 942: "App in DRAFT|REJECTED|RETRACTED status can
+only be updated"`** — the app has a PUBLISHED (or PENDING / SUBMITTED)
+AppRegistry entry and `/endpoints` PUTs are locked. The S3 upload still
+succeeded; only the registration step failed. The script catches this
+and prints a friendly message with the Exchange admin URL. To change the
+registered URL you must retract the app in Exchange (→ RETRACTED) first.
+
+**Deploy succeeded but the Shell loads the old bundle** — likely a
+TVM/URL mismatch. Run `status` and compare the `view:` URL against what
+your browser DevTools Network tab shows for the iframe's `index.html`
+`Host`. If they differ, the last `/endpoints` PUT wrote the wrong host;
+redeploy with the correct `--tvm` and (if the app is PUBLISHED) retract
+and resubmit to refresh the AppRegistry `href`.
+
 **`Workspace has no Runtime namespace…`** — the creds JSON's
-`project.workspace.details.runtime.namespaces` is `[]`. In Console, go to
-the workspace → **Add service → Runtime**. Then click **Download All** again
-to refresh the JSON; the `runtime.namespaces[0].auth` field must be populated.
+`project.workspace.details.runtime.namespaces` is `[]`. In Console,
+**Add service → Runtime**, re-download.
 
 **`HTTP 403 on GET …/endpoints`** — the OAuth S2S credential isn't
 subscribed to the **I/O Management API**. Add it in Console, re-download.
 
-**`HTTP 403 on PUT …amazonaws.com/…`** — the TVM returned creds scoped to a
-different prefix than the namespace. Usually means the workspace JSON is
-stale — re-download and try again. Token lifetime is ~10 minutes; long
-debugging sessions need a fresh run.
-
-**Tile doesn't appear in Experience Cloud** — verify with:
-
-```sh
-python3 scripts/register_extension.py \
-    --creds secrets/App1-302336-Stage.json --env stage \
-    register --url placeholder --dry-run
-```
-
-The `[1/2]` step prints the current endpoints. If `dx/excshell/1` is there
-with the expected href, registration worked; visibility is governed by IMS
-org membership and product-profile assignment, not by the registration.
+**`IMS 400 invalid_client` on stage creds** — you passed `--env prod` to a
+stage-Console credential. `--env` picks the Adobe IMS environment, not a
+workspace-name marker. Stage-Console credentials always want `--env stage`
+regardless of whether the workspace is named `Production`.
 
 ## What this script does NOT do
 
-- Build the bundle (run `aio app build` or your bundler of choice first).
-- Deploy runtime actions. This project has none; if you add any, you'd need
-  to extend the script or fall back to `aio app deploy` for that step.
-- Set per-file `Cache-Control` headers. `aio` only sets them when
-  `htmlCacheDuration` et al. are declared in `app.config.yaml`; this
-  project's config doesn't declare them, so behaviour matches.
-- Submit the app for public/org-wide approval in the App Builder Catalog
-  (that's the `--publish` flow: a separate set of `/xr/api/v1/app` endpoints
-  plus a manual admin approval step, not implemented here).
-- Invalidate any CDN cache. `aio` doesn't either — adobeio-static picks up
-  changes via short-TTL CDN refresh.
+- Build the bundle. The default layout ships `./src` as-is.
+- Deploy runtime actions. This project has none.
+- Set per-file `Cache-Control` headers (matches aio for configs without
+  `htmlCacheDuration`).
+- Invalidate CloudFront. `aio` doesn't either — the CDN refreshes via TTL.
+- Automate the `PENDING → PUBLISHED` transition. That's manual in Exchange
+  admin (`https://stage.exchange.adobe.com/` / `https://exchange.adobe.com/`);
+  no public write API exists.
 
 ## Implementation notes
 
-- **TVM host**: `https://firefly-tvm(-stage).adobe.io/aws/s3/<namespace>`;
-  auth = HTTP Basic of the OW namespace key; `x-Api-Key: firefly-aio-tvm`.
-- **SigV4**: hand-rolled in `sigv4_request()`. Verified against an AWS test
-  vector (`AKIDEXAMPLE` / `wJalrXUtnFEMI…`) during development.
-- **S3 ops used**: `ListObjectsV2`, `DeleteObjects` (bulk XML), `PutObject`.
-  Virtual-hosted style URLs. Region is pinned to `us-east-1` (the TVM
-  response doesn't include region; `aio-lib-web` also hardcodes this).
-- **Console API**: `GET`/`PUT
-  /console/organizations/{org}/projects/{project}/workspaces/{workspace}/endpoints`
-  with a Bearer access token from `POST /ims/token/v3` (client credentials
-  grant) plus the `x-api-key` header set to the same Client ID.
+- **TVM**: `GET https://firefly-tvm(-stage).adobe.io/aws/s3/<ns>`, Basic auth
+  of the OW namespace key, `x-Api-Key: firefly-aio-tvm`. Returns temp AWS
+  creds + `params.Bucket`.
+- **SigV4**: hand-rolled in `sigv4_request()`. Verified against AWS test
+  vectors during development.
+- **S3 ops**: `ListObjectsV2`, `DeleteObjects` (bulk XML), `PutObject`.
+  Virtual-hosted style URLs. Region pinned to `us-east-1`.
+- **Console API**: `GET`/`PUT /console/organizations/{org}/projects/{p}/
+  workspaces/{w}/endpoints`, Bearer from `POST /ims/token/v3`
+  (client_credentials grant), `x-api-key: aio-cli-console-auth[-stage]`
+  (matches aio exactly — required so the Production-workspace →
+  AppRegistry side-effect fires).
+- **AppRegistry read**: `GET appregistry[-stage].adobe.io/myxchng/v1/org/
+  {imsOrg}/xtn/{ext}?auth=true&workspace={workspaceName}`. Same Bearer +
+  `x-api-key`. Response `status: "PUBLISHED"` means approved.
 
-All three flows are in a single ~350-line file, `scripts/register_extension.py`.
+See `docs/APP_BUILDER_CATALOG.md` for the broader picture of how all the
+datastores (endpoints / AppRegistry / Exchange) fit together.
