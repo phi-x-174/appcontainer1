@@ -1,5 +1,6 @@
 import { store } from './lib/state.js';
 import { getConfig, setConfig } from './config.js';
+import { apiKeyFromToken } from './lib/jwt.js';
 
 let initialized = false;
 
@@ -19,11 +20,15 @@ function hydrateFromShell(ctx) {
   });
   // Seed live-mode config. Program ID is either what the user saved
   // previously or the scaffold default; setConfig() derives author /
-  // publish / delivery hosts from it. Token is in-memory only.
+  // publish / delivery hosts from it. Token is in-memory only. The API
+  // key (client_id) is extracted from the token claims — AEM-CS rejects
+  // requests without X-Api-Key matching the token's client_id with a 403.
   const current = getConfig();
+  const derivedKey = apiKeyFromToken(imsToken);
   setConfig({
     programId: current.programId || DEFAULT_PROGRAM_ID,
     token: imsToken || '',
+    apiKey: current.apiKey || derivedKey || '',
     mode: 'live',
   });
 }

@@ -2,6 +2,7 @@ import { el, qs, empty, on } from '../lib/dom.js';
 import { sButton, sActionButton, sTextfield, sTextarea, sDialog, sFieldLabel } from '../lib/spectrum.js';
 import { getConfig, setConfig, resetConfig, validateProgramId, deriveHosts, inUnifiedShell } from '../config.js';
 import { store } from '../lib/state.js';
+import { apiKeyFromToken, decodeJwtPayload } from '../lib/jwt.js';
 
 export function mountConfigPanel(root) {
   const overlay = root;
@@ -53,9 +54,13 @@ export function mountConfigPanel(root) {
         ),
         field('API Key (Client ID)',
           sTextfield({ name: 'apiKey', type: 'text', value: cfg.apiKey }),
+          'Client ID of a Developer Console integration subscribed to "AEM Assets Author API". The Unified Shell token\'s own client_id (exc_app) is NOT enrolled with AEM and cannot be used here.',
         ),
         field('IMS Bearer Token',
-          sTextarea({ name: 'token', placeholder: 'eyJ...', value: cfg.token, rows: 3 }),
+          sTextarea({
+            name: 'token', placeholder: 'eyJ...', value: cfg.token, rows: 3,
+            oninput: onTokenInput,
+          }),
           'Used only when Mode is Live.',
         ),
         el('div', { class: 'config-panel__status', id: 'config-status' }),
@@ -68,6 +73,22 @@ export function mountConfigPanel(root) {
       ),
     );
     overlay.appendChild(panel);
+  }
+
+  // Auto-populate the API Key field from the token when the user hasn't
+  // typed their own. We consider the field "user-owned" the moment its
+  // value diverges from whatever we last derived (tracked on the element).
+  function onTokenInput(ev) {
+    const p = qs('.config-panel', overlay);
+    const keyEl = qs('[name=apiKey]', p);
+    if (!keyEl) return;
+    const derived = apiKeyFromToken(ev.target.value);
+    const current = keyEl.value.trim();
+    const lastDerived = keyEl.dataset.derived || '';
+    if (derived && (current === '' || current === lastDerived)) {
+      keyEl.value = derived;
+      keyEl.dataset.derived = derived;
+    }
   }
 
   function collect() {
@@ -114,11 +135,95 @@ export function mountConfigPanel(root) {
     setStatus('Reset to defaults', 'info');
   }
 
+  async function probe(url, headers) {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(new DOMException('timeout', 'TimeoutError')), 10_000);
+    try {
+      const res = await fetch(url, { headers, signal: ctrl.signal });
+      let bodySnippet = '';
+      try { bodySnippet = (await res.text()).slice(0, 300); } catch { /* ignore */ }
+      return { ok: true, status: res.status, statusText: res.statusText, headers: res.headers, body: bodySnippet };
+    } catch (err) {
+      return { ok: false, err };
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
   async function doTest() {
     const next = collect();
     if (next.mode === 'mock') { setStatus('Mock mode — connection OK (simulated)', 'success'); return; }
-    if (!next.programId) { setStatus('Enter a program ID first', 'error'); return; }
-    setStatus('Live connection test not yet implemented', 'warning');
+    const pv = validateProgramId(next.programId);
+    if (!pv.ok) { setStatus('Program ID: ' + pv.error, 'error'); return; }
+    if (!next.token) { setStatus('IMS bearer token is required for a live test', 'error'); return; }
+
+    const { authorHost } = deriveHosts(next.programId);
+    const claims = decodeJwtPayload(next.token) || {};
+    const imsOrg = store.get('shell.imsOrg') || claims.owning_org_id || claims.ims_org_id || '';
+
+    const headers = { Accept: 'application/json', Authorization: `Bearer ${next.token}` };
+    if (next.apiKey) headers['X-Api-Key'] = next.apiKey;
+    if (imsOrg)      headers['x-gw-ims-org-id'] = imsOrg;
+
+    setStatus(`Testing ${authorHost}…`, 'info');
+
+    // Try a cheap discovery path first; fall back to /adobe/folders if
+    // /adobe/repository/info doesn't exist on this tier. Some AEM-CS
+    // deployments expose one but not the other.
+    const probes = [
+      `${authorHost}/adobe/repository/info`,
+      `${authorHost}/adobe/folders`,
+    ];
+    let last;
+    for (const url of probes) {
+      last = await probe(url, headers);
+      if (last.ok && last.status < 400) break;
+    }
+
+    if (!last.ok) {
+      const msg = last.err?.name === 'TimeoutError'
+        ? 'Timed out after 10s — host unreachable or blocked by CORS/CSP.'
+        : `Network error: ${last.err?.message || last.err}`;
+      setStatus(msg, 'error');
+      return;
+    }
+
+    const { status, statusText, body } = last;
+    if (status >= 200 && status < 300) {
+      setStatus(`Connected — ${authorHost} responded ${status}`, 'success');
+      return;
+    }
+
+    const diag = [];
+    diag.push(`client_id=${next.apiKey || '(none)'}`);
+    diag.push(`ims-org=${imsOrg || '(none — not in token or shell context)'}`);
+    if (claims.as) diag.push(`as=${claims.as}`);
+    if (claims.scope) diag.push(`scope=${String(claims.scope).split(/[\s,]+/).slice(0, 3).join(',')}…`);
+
+    if (status === 401) {
+      setStatus(`401 Unauthorized — token invalid/expired. ${diag.join(' · ')}`, 'error');
+    } else if (status === 403) {
+      // AEM-CS uses 403 for many causes. 403003 "Api Key is invalid" is
+      // the most common one under Unified Shell: the token's client_id is
+      // `exc_app` (Shell's own OAuth client), which is not enrolled as an
+      // AEM API consumer. The user has to paste their own Developer
+      // Console integration's client_id into the API Key field.
+      const isBadApiKey = /403003|Api Key is invalid/i.test(body || '');
+      let hint;
+      if (isBadApiKey) {
+        hint = 'AEM returned 403003 "Api Key is invalid". The X-Api-Key you sent is not enrolled as an AEM API consumer. Paste the client_id of a Developer Console integration that\'s subscribed to "AEM Assets Author API" into the API Key field above — the Unified Shell\'s own exc_app client_id will not work.';
+      } else if (!imsOrg) {
+        hint = 'No IMS org header was available — in standalone mode paste a user token that carries owning_org_id, or configure shell context.';
+      } else {
+        hint = 'Token+org sent but program denied access. Likely the user lacks the "AEM Assets - Assets API" product profile, or the token audience is wrong.';
+      }
+      setStatus(`403 Forbidden — ${hint} ${diag.join(' · ')}`, 'error');
+    } else if (status === 404) {
+      setStatus(`404 Not Found — ${authorHost} is reachable but the Assets API endpoints are missing. Wrong program, or API not enabled on this tier. ${diag.join(' · ')}`, 'error');
+    } else {
+      setStatus(`${status} ${statusText || ''} — ${body || '(no body)'} ${diag.join(' · ')}`.trim(), 'error');
+    }
+    console.warn('[config-panel] test connection failed', { status, statusText, body, claims });
   }
 
   function open() {

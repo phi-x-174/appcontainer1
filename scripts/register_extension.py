@@ -305,9 +305,16 @@ def _xml_escape(s):
 
 def s3_put(bucket, creds, key, body, content_type):
     host = s3_host(bucket)
+    # No build step means no content hashing of filenames, so stale browser
+    # / CloudFront caches are the #1 source of "it didn't deploy" reports.
+    # Force every asset to revalidate on each load: the CDN still gets
+    # short-lived caches, but browsers always check.
+    cache_control = "no-cache, no-store, must-revalidate" if key.endswith(".html") \
+                    else "public, max-age=0, must-revalidate"
     hdrs = {
         "Content-Type":   content_type or "application/octet-stream",
         "Content-Length": str(len(body)),
+        "Cache-Control":  cache_control,
     }
     url, h = sigv4_request("PUT", host, f"/{key}", {}, hdrs, body, creds)
     http("PUT", url, headers=h, body=body, parse="raw")

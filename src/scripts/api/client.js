@@ -1,5 +1,7 @@
 import { getConfig } from '../config.js';
 import { mockFetch } from './mock/mock-client.js';
+import { store } from '../lib/state.js';
+import { decodeJwtPayload } from '../lib/jwt.js';
 
 const MAX_RETRIES = 3;
 const MOCK_BASE = 'http://mock.local';
@@ -46,6 +48,11 @@ function buildHeaders(urlString, extra = {}) {
   if (!isSameOriginAsConfig(urlString)) return h;
   if (cfg.token)  h.Authorization = `Bearer ${cfg.token}`;
   if (cfg.apiKey) h['X-Api-Key']   = cfg.apiKey;
+  // AEM-CS needs x-gw-ims-org-id for per-user entitlement checks; without
+  // it, requests come back 403 even when the token + client_id are valid.
+  const imsOrg = store.get('shell.imsOrg') ||
+                 (cfg.token ? (decodeJwtPayload(cfg.token)?.owning_org_id || decodeJwtPayload(cfg.token)?.ims_org_id) : '');
+  if (imsOrg) h['x-gw-ims-org-id'] = imsOrg;
   return h;
 }
 
